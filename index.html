@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F7F5EF">
+<title>KnowWise AI</title>
+<link rel="manifest" href="manifest.json">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <button id="menu" aria-label="Open menu">☰</button>
+  <strong class="brand">KnowWise AI</strong>
+</header>
+<div id="shade"></div>
+<nav id="side">
+  <div class="brand">KnowWise AI<small>by DOM Tech</small></div>
+  <button id="newChat" class="primary">New chat</button>
+  <button data-view="dashboard">Dashboard</button>
+  <button data-view="papers">Research papers</button>
+  <button data-view="history">Chat history</button>
+  <button data-view="library">My library</button>
+  <button data-view="bookmarks">Bookmarks</button>
+  <button data-view="settings">Settings</button>
+  <button data-view="settings" id="profile"></button>
+</nav>
+<main>
+  <h1 id="title"></h1>
+  <p id="notice" role="status"></p>
+  <div id="tools">
+    <input id="search" type="search" aria-label="Search" placeholder="Search">
+    <select id="filter" aria-label="Filter papers"><option value="">All papers</option><option>Ready</option><option>Failed</option></select>
+    <button id="upload" class="primary">Upload PDF</button>
+  </div>
+  <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
+  <div id="content"></div>
+  <form id="ask">
+    <textarea id="question" rows="2" aria-label="Your question" placeholder="Ask about the selected paper"></textarea>
+    <button class="primary">Ask</button>
+  </form>
+</main>
+<script src="script.js"></script>
+</body>
+</html>
