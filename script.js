@@ -1,4 +1,3 @@
-
 // Put your Render address here, with no slash at the end
 const API_URL = "https://knowwise-ai-backend.onrender.com";
 const KEY = "knowwise";
@@ -28,6 +27,7 @@ function row(title, info, actions) {
   actions.forEach(x => a.append(button(x[0], x[1])));
   r.append(el("h2", title), el("p", info), a);
   $("content").append(r);
+  return r;
 }
 const empty = text => $("content").append(el("p", text, "muted"));
 const paperById = id => db.papers.find(p => p.id === id);
@@ -69,7 +69,14 @@ function paperRow(p) {
     }]
   ];
   if (p.status === "Ready") actions.unshift(["Ask this paper", () => choose(p)]);
-  row(p.name, info, actions);
+  const r = row(p.name, info, actions);
+  if (p.status === "Uploading" || p.status === "Analysing") {
+    const bar = el("progress");
+    bar.style.cssText = "width:100%;height:14px;accent-color:var(--accent)";
+    if (p.status === "Uploading") { bar.max = 100; bar.value = p.percent || 0; }
+    // no value while analysing, so the bar keeps moving
+    r.append(el("p", p.status === "Uploading" ? "Uploading " + (p.percent || 0) + "%" : "Scanning and analysing the document…"), bar);
+  }
 }
 function chatRow(c) {
   row(c.title, new Date(c.at).toLocaleString(), [
@@ -127,11 +134,16 @@ function render() {
     row("About", "KnowWise AI by DOM Tech. Research smarter. Discover more.", []);
   } else if (view === "chat") {
     const p = paperById(db.paper), c = db.chats.find(x => x.id === db.chat);
-    if (!p) return row("No paper selected", "Choose or upload a paper first.", [["Choose a paper", () => go("papers")]]);
+    $("ask").hidden = !p || p.status !== "Ready";
+    if (!p) {
+      row("Start a new chat", "Upload a PDF or Word (.docx) file to ask about it.", [["Upload a new file", () => $("file").click()], ["Choose an earlier one", () => go("papers")]]);
+      db.papers.filter(x => x.status === "Uploading" || x.status === "Analysing").forEach(paperRow);
+      return;
+    }
     empty("Paper: " + p.name);
     (c ? c.messages : []).forEach(m => {
-      const d = el("div", m.text, "msg " + m.role);
-      (m.sources || []).forEach(s => d.append(el("div", "Page " + s.page + ": " + s.text, "source")));
+      const d = el("div", m.text.replace(/\*\*/g, "").trim(), "msg " + m.role);
+      (m.sources || []).forEach(s => d.append(el("div", (s.page ? "Retrieved from page " + s.page : "Retrieved passage") + ": " + s.text, "source")));
       if (m.role === "assistant") {
         const copy = button("Copy", () => navigator.clipboard.writeText(m.text).then(() => copy.textContent = "Copied", () => copy.textContent = "Copy failed"));
         d.append(el("br"), copy);
@@ -153,23 +165,25 @@ async function api(path, options) {
   if (!API_URL) throw new Error("Set API_URL at the top of script.js.");
   const res = await fetch(API_URL + path, options);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "Server error " + res.status);
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Server error " + res.status);
   return data;
 }
 
 $("file").onchange = async e => {
   const files = [...e.target.files];
   e.target.value = "";
-  go("papers");
+  const fromChat = view === "chat" && !db.paper;
+  if (!fromChat) go("papers");
+  $("notice").textContent = "";
   for (const file of files) {
     const p = { id: Date.now() + Math.random(), name: file.name, status: "Uploading", date: new Date().toLocaleDateString(), size: (file.size / 1048576).toFixed(1) + " MB" };
     db.papers.push(p);
     render();
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const data = await api("/upload", { method: "POST", body });
+      if (!/\.(pdf|docx)$/i.test(file.name)) throw new Error("Use a PDF or .docx file. Save old .doc files as .docx first.");
+      const data = await upload(file, p);
       Object.assign(p, { filename: data.filename, pages: data.pages, status: "Ready" });
+      if (fromChat && view === "chat" && !db.paper) db.paper = p.id;
     } catch (err) {
       p.status = "Failed";
       $("notice").textContent = file.name + ": " + err.message;
@@ -178,6 +192,27 @@ $("file").onchange = async e => {
     render();
   }
 };
+
+// XMLHttpRequest reports real upload progress
+function upload(file, p) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest(), body = new FormData();
+    body.append("file", file);
+    x.open("POST", API_URL + "/upload");
+    x.upload.onprogress = e => {
+      if (e.lengthComputable) { p.percent = Math.round(e.loaded / e.total * 100); render(); }
+    };
+    x.upload.onload = () => { p.status = "Analysing"; render(); };
+    x.onerror = () => reject(new Error("Could not reach the server. Wait a minute and try again."));
+    x.onload = () => {
+      let data = {};
+      try { data = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200 && data.filename) resolve(data);
+      else reject(new Error(typeof data.detail === "string" ? data.detail : "Server error " + x.status));
+    };
+    x.send(body);
+  });
+}
 
 $("ask").onsubmit = async e => {
   e.preventDefault();
@@ -208,353 +243,15 @@ $("ask").onsubmit = async e => {
 };
 
 document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => go(b.dataset.view));
-$("newChat").onclick = () => { db.chat = null; save(); go("chat"); };
+$("newChat").onclick = () => { db.chat = db.paper = null; save(); go("chat"); };
 $("menu").onclick = () => document.body.classList.add("open");
 $("shade").onclick = () => document.body.classList.remove("open");
 $("upload").onclick = () => $("file").click();
 $("search").oninput = $("filter").onchange = render;
 
 // An upload cut off by a refresh cannot resume
-db.papers.forEach(p => { if (p.status === "Uploading") p.status = "Failed"; });
+db.papers.forEach(p => { if (p.status === "Uploading" || p.status === "Analysing") p.status = "Failed"; });
+$("file").accept = ".pdf,.doc,.docx";
+$("upload").textContent = "Upload file";
 render();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
-
-
-let uploadedFilename = "";
-let uploadedFiles = [];
-let chatHistory = [];
-let currentChat = [];
-
-// SIDEBAR
-
-function toggleSidebar() {
-    const sidebar = document.getElementById("sidebar");
-    const overlay = document.getElementById("sidebarOverlay");
-
-    sidebar.classList.toggle("active");
-    overlay.classList.toggle("active");
-}
-
-function closeSidebar() {
-    document.getElementById("sidebar").classList.remove("active");
-    document.getElementById("sidebarOverlay").classList.remove("active");
-}
-
-// PAGE NAVIGATION
-
-function showPage(page, button) {
-
-    const pages = {
-        dashboard: "dashboardPage",
-        research: "researchPage",
-        history: "historyPage"
-    };
-
-    const pageId = pages[page];
-
-    if (!pageId) {
-        alert("Page not defined: " + page);
-        return;
-    }
-
-    const selectedPage = document.getElementById(pageId);
-
-    if (!selectedPage) {
-        alert("HTML section missing: " + pageId);
-        return;
-    }
-
-    document.querySelectorAll(".page").forEach(function(section) {
-        section.classList.remove("active");
-    });
-
-    document.querySelectorAll(".nav-item").forEach(function(item) {
-        item.classList.remove("active");
-    });
-
-    selectedPage.classList.add("active");
-
-    if (button) {
-        button.classList.add("active");
-    }
-
-    closeSidebar();
-}
-
-// NEW CHAT
-
-function newChat() {
-    const chat = document.getElementById("chatMessages");
-    const input = document.getElementById("userQuestion");
-
-    if (currentChat.length > 0) {
-        chatHistory.push({
-            date: new Date().toLocaleString(),
-            messages: [...currentChat]
-        });
-
-        updateHistory();
-    }
-
-    currentChat = [];
-    chat.innerHTML = "";
-    input.value = "";
-
-    showPage("dashboard",
-        document.querySelector(".nav-item")
-    );
-}
-
-// PDF UPLOAD
-
-async function showFiles(input) {
-    const fileList = document.getElementById("fileList");
-
-    fileList.innerHTML = "";
-
-    for (const file of input.files) {
-
-        if (file.type !== "application/pdf" &&
-            !file.name.toLowerCase().endsWith(".pdf")) {
-            alert("Please select PDF files only.");
-            continue;
-        }
-
-        const item = document.createElement("p");
-        item.textContent = "Uploading: " + file.name;
-        fileList.appendChild(item);
-
-        try {
-            if (!API_URL) {
-                throw new Error("Backend URL is not configured yet.");
-            }
-
-            const formData = new FormData();
-            formData.append("file", file);
-
-            const response = await fetch(API_URL + "/upload", {
-                method: "POST",
-                body: formData
-            });
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(data.error || "Upload failed");
-            }
-
-            uploadedFilename = data.filename;
-
-            uploadedFiles.push({
-                name: file.name,
-                filename: data.filename
-            });
-
-            item.textContent = "✓ Uploaded: " + file.name;
-
-            updateLibrary();
-            updateResearch();
-
-        } catch (error) {
-            item.textContent = "Upload error: " + error.message;
-        }
-    }
-
-    input.value = "";
-}
-
-// UPDATE LIBRARY
-
-function updateLibrary() {
-    const library = document.getElementById("library");
-
-    library.innerHTML = "";
-
-    if (uploadedFiles.length === 0) {
-        library.textContent = "No papers uploaded yet";
-        return;
-    }
-
-    uploadedFiles.forEach(function(file) {
-        const item = document.createElement("div");
-
-        item.className = "library-item";
-        item.textContent = "📄 " + file.name;
-
-        library.appendChild(item);
-    });
-}
-
-// UPDATE RESEARCH PAPERS
-
-function updateResearch() {
-    const list = document.getElementById("researchList");
-
-    list.innerHTML = "";
-
-    if (uploadedFiles.length === 0) {
-        list.textContent = "No research papers uploaded yet.";
-        return;
-    }
-
-    uploadedFiles.forEach(function(file) {
-        const item = document.createElement("div");
-
-        item.className = "message";
-        item.textContent = "📄 " + file.name;
-
-        list.appendChild(item);
-    });
-}
-
-// SEND MESSAGE
-
-async function sendMessage() {
-    const input = document.getElementById("userQuestion");
-    const chat = document.getElementById("chatMessages");
-
-    const question = input.value.trim();
-
-    if (!question) {
-        alert("Please enter your question.");
-        return;
-    }
-
-    if (!uploadedFilename) {
-        alert("Please upload a PDF first.");
-        return;
-    }
-
-    const message = document.createElement("div");
-    message.className = "message";
-    message.textContent = "You: " + question;
-
-    chat.appendChild(message);
-
-    currentChat.push({
-        role: "user",
-        text: question
-    });
-
-    input.value = "";
-
-    const loading = document.createElement("div");
-    loading.className = "message";
-    loading.textContent = "KnowWise AI is thinking...";
-
-    chat.appendChild(loading);
-
-    try {
-        if (!API_URL) {
-            throw new Error("Backend URL is not configured yet.");
-        }
-
-        const response = await fetch(API_URL + "/ask-uploaded", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                filename: uploadedFilename,
-                question: question
-            })
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-            throw new Error(data.error || "Question failed");
-        }
-
-        loading.textContent = "KnowWise AI: " + data.answer;
-
-        currentChat.push({
-            role: "assistant",
-            text: data.answer
-        });
-
-        if (data.source) {
-            const source = document.createElement("div");
-            source.className = "message";
-            source.textContent = "Source: " + data.source;
-
-            chat.appendChild(source);
-        }
-
-    } catch (error) {
-        loading.textContent = "Error: " + error.message;
-    }
-
-    chat.scrollTop = chat.scrollHeight;
-}
-
-// CHAT HISTORY
-
-function updateHistory() {
-    const history = document.getElementById("historyList");
-
-    history.innerHTML = "";
-
-    if (chatHistory.length === 0) {
-        history.textContent = "No previous conversations yet.";
-        return;
-    }
-
-    chatHistory.forEach(function(conversation, index) {
-        const item = document.createElement("div");
-
-        item.className = "message";
-        item.style.cursor = "pointer";
-
-        item.textContent =
-            "Conversation " + (index + 1) +
-            " - " + conversation.date;
-
-        item.onclick = function() {
-            restoreChat(index);
-        };
-
-        history.appendChild(item);
-    });
-}
-
-// RESTORE CHAT
-
-function restoreChat(index) {
-    const conversation = chatHistory[index];
-
-    if (!conversation) return;
-
-    currentChat = [...conversation.messages];
-
-    const chat = document.getElementById("chatMessages");
-    chat.innerHTML = "";
-
-    currentChat.forEach(function(message) {
-        const item = document.createElement("div");
-
-        item.className = "message";
-
-        item.textContent =
-            (message.role === "user" ? "You: " : "KnowWise AI: ") +
-            message.text;
-
-        chat.appendChild(item);
-    });
-
-    showPage("dashboard",
-        document.querySelector(".nav-item")
-    );
-}
-
-// ENTER KEY
-
-document.getElementById("userQuestion").addEventListener(
-    "keydown",
-    function(event) {
-        if (event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            sendMessage();
-        }
-    }
-);
