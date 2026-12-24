@@ -7,7 +7,52 @@
 <title>KnowWise AI</title>
 <link rel="manifest" href="manifest.json">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<style>
+:root{--bg:#F7F5EF;--panel:#EFEBE0;--ink:#2B2A27;--soft:#55534D;--accent:#5F6444;--sage:#D5DCCD;--line:#D9D5CB;--card:#FFFDF8}
+:root.dark{--bg:#242320;--panel:#2D2C28;--ink:#F1EEE5;--soft:#BDB9AD;--accent:#A9B58A;--sage:#43493A;--line:#45433D;--card:#2F2E2A}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:16px/1.6 "Instrument Sans",system-ui,sans-serif;background:var(--bg);color:var(--ink);overflow-wrap:anywhere}
+h1,h2,.brand{font-family:Newsreader,Georgia,serif;font-weight:500;line-height:1.25}
+h1{font-size:2.2rem;margin-bottom:16px}
+h2{font-size:1.3rem}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--card);padding:10px 14px;min-height:44px;max-width:100%}
+button{cursor:pointer}
+button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+#side{position:fixed;inset:0 auto 0 0;width:250px;background:var(--panel);border-right:1px solid var(--line);padding:24px 16px;display:flex;flex-direction:column;gap:4px;overflow-y:auto;z-index:3}
+#side button:not(.primary){background:none;border:0;text-align:left}
+#side button.on{background:var(--sage)!important;font-weight:600}
+.brand{font-size:1.5rem}
+.brand small{display:block;font:.8rem "Instrument Sans",sans-serif;color:var(--soft);margin-bottom:20px}
+#newChat{margin-bottom:14px}
+#profile{margin-top:auto}
+.top,#shade{display:none}
+main{margin-left:250px;padding:40px clamp(16px,5vw,64px);max-width:1150px}
+#notice{color:var(--accent);margin-bottom:8px}
+#tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:24px}
+#search{flex:1 1 200px}
+.row{border-top:1px solid var(--line);padding:18px 0}
+.row p,.muted{color:var(--soft)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.stats{display:flex;gap:40px;margin-bottom:28px}
+.stats b{display:block;font:2.4rem Newsreader,serif}
+.msg{margin:16px 0;padding:18px;border-radius:6px;background:var(--card);border:1px solid var(--line);white-space:pre-wrap}
+.msg.user{background:var(--sage);margin-left:10%}
+.source{border-left:3px solid var(--accent);padding-left:12px;margin-top:12px;color:var(--soft);font-size:.9rem}
+#ask{display:flex;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:12px 0}
+#ask textarea{flex:1;min-width:0;resize:none}
+[hidden]{display:none!important}
+@media(max-width:900px){
+.top{display:flex;align-items:center;gap:12px;position:sticky;top:0;background:var(--panel);padding:8px 12px;z-index:2}
+#side{transform:translateX(-100%);visibility:hidden;transition:.25s;width:min(280px,85vw)}
+body.open #side{transform:none;visibility:visible}
+body.open #shade{display:block;position:fixed;inset:0;background:#0006;z-index:2}
+main{margin:0;padding:20px 16px}
+h1{font-size:1.8rem}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
 </head>
 <body>
 <header class="top">
@@ -23,6 +68,7 @@
   <button data-view="history">Chat history</button>
   <button data-view="library">My library</button>
   <button data-view="bookmarks">Bookmarks</button>
+  <button data-view="studio">Smart tools</button>
   <button data-view="settings">Settings</button>
   <button data-view="settings" id="profile"></button>
 </nav>
@@ -41,6 +87,367 @@
     <button class="primary">Ask</button>
   </form>
 </main>
-<script src="script.js"></script>
+<script>
+// Put your Render address here, with no slash at the end
+const API_URL = "https://knowwise-ai-backend.onrender.com";
+const KEY = "knowwise";
+const $ = id => document.getElementById(id);
+let db = { papers: [], chats: [], name: "Researcher", dark: false, paper: null, chat: null };
+try { Object.assign(db, JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
+let view = "dashboard", busy = false;
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  catch (e) { $("notice").textContent = "Browser storage is full or blocked. Changes were not saved."; }
+}
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function button(text, fn) {
+  const b = el("button", text);
+  b.type = "button";
+  b.onclick = fn;
+  return b;
+}
+function row(title, info, actions) {
+  const r = el("div", "", "row"), a = el("div", "", "actions");
+  actions.forEach(x => a.append(button(x[0], x[1])));
+  r.append(el("h2", title), el("p", info), a);
+  $("content").append(r);
+  return r;
+}
+const empty = text => $("content").append(el("p", text, "muted"));
+const paperById = id => db.papers.find(p => p.id === id);
+
+function go(v) {
+  view = v;
+  $("search").value = "";
+  $("notice").textContent = "";
+  document.body.classList.remove("open");
+  render();
+  scrollTo(0, 0);
+}
+function openChat(c) {
+  db.chat = c.id;
+  db.paper = c.paper;
+  save();
+  go("chat");
+}
+function choose(p) {
+  db.paper = p.id;
+  db.chat = null;
+  save();
+  go("chat");
+}
+
+function paperRow(p) {
+  const info = [p.status, p.kind, p.date, p.size, p.pages ? p.pages + " pages" : "", p.folder].filter(Boolean).join(", ");
+  const actions = [
+    [p.saved ? "Remove bookmark" : "Bookmark", () => { p.saved = !p.saved; save(); render(); }],
+    ["Set folder", () => {
+      const f = prompt("Folder name", p.folder || "");
+      if (f !== null) { p.folder = f.trim(); save(); render(); }
+    }],
+    ["Remove", () => {
+      if (!confirm("Remove this paper from this device? The server copy is not deleted.")) return;
+      db.papers = db.papers.filter(x => x !== p);
+      if (db.paper === p.id) db.paper = db.chat = null;
+      save(); render();
+    }]
+  ];
+  if (p.status === "Ready") actions.unshift(["Ask this paper", () => choose(p)]);
+  const r = row(p.name, info, actions);
+  if (p.status === "Uploading" || p.status === "Analysing") {
+    const bar = el("progress");
+    bar.style.cssText = "width:100%;height:14px;accent-color:var(--accent)";
+    if (p.status === "Uploading") { bar.max = 100; bar.value = p.percent || 0; }
+    // no value while analysing, so the bar keeps moving
+    r.append(el("p", p.status === "Uploading" ? "Uploading " + (p.percent || 0) + "%" : "Scanning and analysing the document…"), bar);
+  }
+}
+function chatRow(c) {
+  row(c.title, new Date(c.at).toLocaleString(), [
+    ["Open", () => openChat(c)],
+    ["Delete", () => {
+      if (!confirm("Delete this conversation?")) return;
+      db.chats = db.chats.filter(x => x !== c);
+      if (db.chat === c.id) db.chat = null;
+      save(); render();
+    }]
+  ]);
+}
+
+function render() {
+  const box = $("content"), q = $("search").value.toLowerCase();
+  box.textContent = "";
+  const titles = { dashboard: "Welcome, " + db.name, chat: "Research chat", papers: "Research papers", history: "Chat history", library: "My library", bookmarks: "Bookmarks", settings: "Settings", studio: "Smart tools" };
+  $("title").textContent = titles[view];
+  $("profile").textContent = db.name;
+  document.documentElement.classList.toggle("dark", db.dark);
+  document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  $("tools").hidden = view === "chat" || view === "settings" || view === "studio";
+  $("filter").hidden = !["papers", "library"].includes(view);
+  $("ask").hidden = view !== "chat";
+
+  let papers = db.papers.filter(p => (p.name + " " + (p.folder || "")).toLowerCase().includes(q));
+  const chats = db.chats.filter(c => (c.title + c.messages.map(m => m.text).join(" ")).toLowerCase().includes(q)).sort((a, b) => b.at - a.at);
+
+  if (view === "studio") studio(box);
+  else if (view === "dashboard") {
+    const stats = el("div", "", "stats");
+    const questions = db.chats.reduce((n, c) => n + c.messages.filter(m => m.role === "user").length, 0);
+    [["Papers", db.papers.length], ["Chats", db.chats.length], ["Questions", questions]].forEach(s => {
+      const d = el("div", s[0]);
+      d.prepend(el("b", String(s[1])));
+      stats.append(d);
+    });
+    box.append(stats, el("h2", "Recent papers"));
+    papers.slice(-3).reverse().forEach(paperRow);
+    if (!papers.length) empty("Upload a PDF to begin.");
+    box.append(el("h2", "Recent conversations"));
+    chats.slice(0, 3).forEach(chatRow);
+    if (!chats.length) empty("Your questions will appear here.");
+  } else if (view === "history") {
+    chats.forEach(chatRow);
+    if (!chats.length) empty("No conversations found.");
+  } else if (view === "settings") {
+    row("Profile", db.name, [["Change name", () => {
+      const n = prompt("Your name", db.name);
+      if (n && n.trim()) { db.name = n.trim(); save(); render(); }
+    }]]);
+    row("Appearance", db.dark ? "Dark" : "Light", [["Switch theme", () => { db.dark = !db.dark; save(); render(); }]]);
+    row("Chat history", "Stored only in this browser.", [["Clear history", () => {
+      if (confirm("Delete all conversations?")) { db.chats = []; db.chat = null; save(); render(); }
+    }]]);
+    row("About", "KnowWise AI by DOM Tech. Understand any document.", []);
+  } else if (view === "chat") {
+    const p = paperById(db.paper), c = db.chats.find(x => x.id === db.chat);
+    $("ask").hidden = !p || p.status !== "Ready";
+    if (!p) {
+      row("Start a new chat", "Upload a PDF or Word (.docx) file to ask about it.", [["Upload a new file", () => $("file").click()], ["Choose an earlier one", () => go("papers")]]);
+      db.papers.filter(x => x.status === "Uploading" || x.status === "Analysing").forEach(paperRow);
+      return;
+    }
+    empty("Paper: " + p.name);
+    (c ? c.messages : []).forEach(m => {
+      const d = el("div", m.text.replace(/\*\*/g, "").trim(), "msg " + m.role);
+      (m.sources || []).forEach(s => d.append(button((s.page ? "Verify page " + s.page : "Verify passage") + ": " + s.text.slice(0, 80) + "…", () => verify(p, s))));
+      if (m.role === "assistant") {
+        const copy = button("Copy", () => navigator.clipboard.writeText(m.text).then(() => copy.textContent = "Copied", () => copy.textContent = "Copy failed"));
+        d.append(el("br"), copy);
+      }
+      box.append(d);
+    });
+    if (!c && p.status === "Ready") {
+      if (p.kind) empty("Looks like: " + p.kind);
+      const chips = el("div", "", "actions");
+      (p.questions || []).forEach(q => chips.append(button(q, () => {
+        $("question").value = q;
+        $("ask").requestSubmit();
+      })));
+      box.append(chips);
+    }
+    if (busy) empty("Searching the paper…");
+  } else {
+    const f = $("filter").value;
+    if (view === "bookmarks") papers = papers.filter(p => p.saved);
+    else if (f) papers = papers.filter(p => p.status === f);
+    if (view === "library") papers.sort((a, b) => (a.folder || "").localeCompare(b.folder || ""));
+    papers.forEach(paperRow);
+    if (!papers.length) empty("No papers here yet.");
+  }
+}
+
+async function api(path, options) {
+  if (!API_URL) throw new Error("Set API_URL at the top of script.js.");
+  const res = await fetch(API_URL + path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Server error " + res.status);
+  return data;
+}
+
+$("file").onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  const fromChat = view === "chat" && !db.paper;
+  if (!fromChat) go("papers");
+  $("notice").textContent = "";
+  for (const file of files) {
+    const p = { id: Date.now() + Math.random(), name: file.name, status: "Uploading", date: new Date().toLocaleDateString(), size: (file.size / 1048576).toFixed(1) + " MB" };
+    db.papers.push(p);
+    render();
+    try {
+      let f = file;
+      if (/\.(jpe?g|png|webp)$/i.test(file.name)) { p.status = "Analysing"; render(); f = await scan(file); }
+      else if (!/\.(pdf|docx|txt)$/i.test(file.name)) throw new Error("Use a PDF, .docx, text file or photo. Save .doc files as .docx.");
+      const data = await upload(f, p);
+      Object.assign(p, { filename: data.filename, pages: data.pages, kind: data.kind, questions: data.questions, status: "Ready" });
+      if (fromChat && view === "chat" && !db.paper) db.paper = p.id;
+    } catch (err) {
+      p.status = "Failed";
+      $("notice").textContent = file.name + ": " + err.message;
+    }
+    save();
+    render();
+  }
+};
+
+// XMLHttpRequest reports real upload progress
+function upload(file, p) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest(), body = new FormData();
+    body.append("file", file);
+    x.open("POST", API_URL + "/upload");
+    x.upload.onprogress = e => {
+      if (e.lengthComputable) { p.percent = Math.round(e.loaded / e.total * 100); render(); }
+    };
+    x.upload.onload = () => { p.status = "Analysing"; render(); };
+    x.onerror = () => reject(new Error("Could not reach the server. Wait a minute and try again."));
+    x.onload = () => {
+      let data = {};
+      try { data = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200 && data.filename) resolve(data);
+      else reject(new Error(typeof data.detail === "string" ? data.detail : "Server error " + x.status));
+    };
+    x.send(body);
+  });
+}
+
+// Read the text in a photo, inside the browser
+async function scan(file) {
+  if (!window.Tesseract) await new Promise((ok, fail) => {
+    const s = el("script");
+    s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+    s.onload = ok;
+    s.onerror = () => fail(new Error("Could not load the photo scanner."));
+    document.head.append(s);
+  });
+  const { data } = await Tesseract.recognize(file, "eng");
+  if (!data.text.trim()) throw new Error("No readable text in this photo.");
+  return new File([data.text], file.name + ".txt", { type: "text/plain" });
+}
+
+async function verify(p, s) {
+  try {
+    const { text } = await api("/page/" + p.filename + "/" + (s.page || 1));
+    const d = el("dialog"), body = el("p"), i = text.replace(/\s+/g, " ").indexOf(s.text.replace(/\s+/g, " "));
+    const flat = text.replace(/\s+/g, " ");
+    if (i < 0) body.textContent = flat;
+    else body.append(flat.slice(0, i), el("mark", flat.slice(i, i + s.text.replace(/\s+/g, " ").length)), flat.slice(i + s.text.replace(/\s+/g, " ").length));
+    d.style.cssText = "margin:auto;width:90%;max-height:80vh;padding:20px;background:var(--card);color:var(--ink)";
+    d.append(button("Close", () => d.remove()), body);
+    document.body.append(d);
+    d.showModal();
+  } catch (e) { $("notice").textContent = e.message; }
+}
+
+const lab = { tool: "card", a: "", b: "", extra: "", language: "English", out: "", busy: false };
+function pick(key, options) {
+  const s = el("select");
+  options.forEach(o => s.add(new Option(o[1], o[0])));
+  s.value = lab[key];
+  if (s.selectedIndex < 0) s.selectedIndex = 0;
+  lab[key] = s.value;
+  s.onchange = () => { lab[key] = s.value; lab.out = ""; render(); };
+  return s;
+}
+function studio(box) {
+  const files = db.papers.filter(p => p.status === "Ready").map(p => [p.filename, p.name]);
+  if (!files.length) return empty("Upload a file first.");
+  const two = lab.tool === "compare" || lab.tool === "diff";
+  const wrap = el("div", "", "actions");
+  wrap.append(pick("tool", [["card", "Summary card"], ["compare", "Compare two papers"], ["diff", "What changed between two files"], ["gaps", "Research gap finder"], ["viva", "Viva practice"], ["summary", "Study summary"], ["quiz", "Quiz"], ["cards", "Flashcards"], ["cite", "Citation"], ["explain", "Explain simply"], ["resume", "Resume check"], ["deadlines", "Deadline finder"]]), pick("a", files));
+  if (two) wrap.append(pick("b", files));
+  wrap.append(pick("language", [["English", "English"], ["Tamil", "Tamil"]]));
+  box.append(wrap);
+  if (lab.tool === "explain" || lab.tool === "resume") {
+    const t = el("textarea");
+    t.placeholder = lab.tool === "resume" ? "Paste the job description" : "Paste the hard paragraph";
+    t.value = lab.extra;
+    t.style.cssText = "width:100%;margin-top:8px";
+    t.oninput = () => lab.extra = t.value;
+    box.append(t);
+  }
+  const run = button(lab.busy ? "Working…" : "Run", async () => {
+    if (two && lab.a === lab.b) { lab.out = "Choose two different files."; return render(); }
+    if (lab.tool === "resume" && !lab.extra.trim()) { lab.out = "Paste the job description first."; return render(); }
+    lab.busy = true; lab.out = ""; render();
+    try {
+      const data = await api("/tool", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool: lab.tool, filenames: two ? [lab.a, lab.b] : [lab.a], extra: lab.extra, language: lab.language }) });
+      lab.out = data.answer.replace(/\*\*/g, "");
+    } catch (e) { lab.out = e.message; }
+    lab.busy = false; render();
+  });
+  run.className = "primary";
+  run.disabled = lab.busy;
+  box.append(run);
+  if (!lab.out) return;
+  const out = el("div", "", "msg");
+  if (lab.tool === "compare" && lab.out.includes("|")) {
+    const table = el("table");
+    lab.out.split("\n").filter(l => l.includes("|") && !/^[\s|:-]+$/.test(l)).forEach(l => {
+      const tr = table.insertRow();
+      l.replace(/^\s*\||\|\s*$/g, "").split("|").forEach(c => { const td = tr.insertCell(); td.textContent = c.trim(); td.style.cssText = "border:1px solid var(--line);padding:8px;vertical-align:top;min-width:130px"; });
+    });
+    out.style.cssText = "overflow-x:auto;white-space:normal";
+    out.append(table);
+  } else out.textContent = lab.out;
+  box.append(out);
+  const dates = [...lab.out.matchAll(/(\d{4})-(\d\d)-(\d\d)\s*\|\s*(.+)/g)];
+  if (lab.tool === "deadlines" && dates.length) box.append(button("Add to calendar", () => {
+    const events = dates.map((d, i) => "BEGIN:VEVENT\r\nUID:kw" + i + d[1] + d[2] + d[3] + "@knowwise\r\nDTSTAMP:" + d[1] + d[2] + d[3] + "T000000Z\r\nDTSTART;VALUE=DATE:" + d[1] + d[2] + d[3] + "\r\nSUMMARY:" + d[4].trim().replace(/[,;\\]/g, " ") + "\r\nEND:VEVENT\r\n").join("");
+    const a = el("a");
+    a.href = URL.createObjectURL(new Blob(["BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:KnowWise\r\n" + events + "END:VCALENDAR\r\n"], { type: "text/calendar" }));
+    a.download = "deadlines.ics";
+    a.click();
+  }));
+}
+
+$("ask").onsubmit = async e => {
+  e.preventDefault();
+  const question = $("question").value.trim(), p = paperById(db.paper);
+  if (busy || !question || !p) return;
+  let c = db.chats.find(x => x.id === db.chat);
+  if (!c) {
+    c = { id: Date.now(), title: question.slice(0, 60), paper: p.id, messages: [] };
+    db.chats.push(c);
+    db.chat = c.id;
+  }
+  c.at = Date.now();
+  c.messages.push({ role: "user", text: question });
+  $("question").value = "";
+  busy = true;
+  $("notice").textContent = "";
+  save();
+  render();
+  try {
+    const data = await api("/ask-uploaded", {method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: p.filename, question }) });
+    c.messages.push({ role: "assistant", text: data.answer, sources: data.sources });
+  } catch (err) {
+    $("notice").textContent = err.message;
+  }
+  busy = false;
+  save();
+  render();
+};
+
+document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => go(b.dataset.view));
+$("newChat").onclick = () => { db.chat = db.paper = null; save(); go("chat"); };
+$("menu").onclick = () => document.body.classList.add("open");
+$("shade").onclick = () => document.body.classList.remove("open");
+$("upload").onclick = () => $("file").click();
+$("search").oninput = $("filter").onchange = render;
+
+// An upload cut off by a refresh cannot resume
+db.papers.forEach(p => { if (p.status === "Uploading" || p.status === "Analysing") p.status = "Failed"; });
+$("file").accept = ".pdf,.doc,.docx,.txt,image/*";
+$("upload").textContent = "Upload file";
+render();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
 </body>
 </html>
+      
